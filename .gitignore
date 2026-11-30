@@ -1,0 +1,35 @@
+# Python cache & artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+
+# Environment secrets (NEVER COMMIT API KEYS)
+.env
+.env.local
+
+# Database & Vector DB storage
+data/
+*.db
+*.sqlite3
+chroma_db/
+.chroma/
+
+# ML models (can be generated via python -m app.ml.train)
+# app/ml/saved_models/
+
+# Testing & logs
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
