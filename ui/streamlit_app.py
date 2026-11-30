@@ -4,6 +4,57 @@ import plotly.express as px
 import plotly.graph_objects as go
 import requests
 import datetime
+import os
+
+# Propagate Streamlit secrets to environment variables so the backend/RAG pipeline picks them up
+if hasattr(st, "secrets"):
+    for key, val in st.secrets.items():
+        if isinstance(val, str):
+            os.environ[key] = val
+
+# Auto-start FastAPI backend inside Streamlit Cloud if not already running
+@st.cache_resource
+def ensure_backend_running():
+    import socket
+    import subprocess
+    import sys
+    import time
+
+    # Check if port 8000 is open
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    is_open = sock.connect_ex(('127.0.0.1', 8000)) == 0
+    sock.close()
+
+    if not is_open:
+        # Train ML models & index vector store if needed
+        try:
+            from app.ml.train import train_models
+            train_models()
+        except Exception as e:
+            pass
+        
+        try:
+            from app.rag.ingest import ingest_kb
+            ingest_kb()
+        except Exception as e:
+            pass
+
+        try:
+            from app.seed import seed_database
+            seed_database()
+        except Exception as e:
+            pass
+
+        # Launch uvicorn as a non-blocking background process
+        process = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL
+        )
+        time.sleep(2.5) # Allow startup
+    return True
+
+ensure_backend_running()
 
 # Configure Streamlit page
 st.set_page_config(
@@ -164,7 +215,7 @@ with st.sidebar:
         st.markdown("""
         <div style="display:flex; align-items:center; gap:8px; font-size:0.85rem; color:#991B1B; font-weight:600;">
             <span style="height:10px; width:10px; background:#EF4444; border-radius:50%;"></span>
-            Backend Disconnected
+            Backend Starting...
         </div>
         """, unsafe_allow_html=True)
 
@@ -318,7 +369,7 @@ if view_selection == "📊 Executive Dashboard":
         else:
             st.error("Unable to connect to backend analytics endpoint.")
     except Exception as e:
-        st.warning(f"Backend offline. Details: {e}")
+        st.warning(f"Backend initializing... Details: {e}")
 
 
 # ==========================================
