@@ -5,64 +5,83 @@ import plotly.graph_objects as go
 import requests
 import datetime
 import os
+import sys
 
-# Propagate Streamlit secrets to environment variables so the backend/RAG pipeline picks them up
-if hasattr(st, "secrets"):
-    for key, val in st.secrets.items():
-        if isinstance(val, str):
-            os.environ[key] = val
+# Ensure project root is on sys.path for Streamlit Cloud
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
 
-# Auto-start FastAPI backend inside Streamlit Cloud if not already running
-@st.cache_resource
-def ensure_backend_running():
-    import socket
-    import subprocess
-    import sys
-    import time
-
-    # Check if port 8000 is open
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    is_open = sock.connect_ex(('127.0.0.1', 8000)) == 0
-    sock.close()
-
-    if not is_open:
-        # Train ML models & index vector store if needed
-        try:
-            from app.ml.train import train_models
-            train_models()
-        except Exception as e:
-            pass
-        
-        try:
-            from app.rag.ingest import ingest_kb
-            ingest_kb()
-        except Exception as e:
-            pass
-
-        try:
-            from app.seed import seed_database
-            seed_database()
-        except Exception as e:
-            pass
-
-        # Launch uvicorn as a non-blocking background process
-        process = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL
-        )
-        time.sleep(2.5) # Allow startup
-    return True
-
-ensure_backend_running()
-
-# Configure Streamlit page
+# Configure Streamlit page (must be first st.* call)
 st.set_page_config(
     page_title="ResolveAI · Enterprise IT Service Desk",
     page_icon="⚡",
     layout="wide",
     initial_sidebar_state="expanded"
 )
+
+# Propagate Streamlit secrets to environment variables so the backend/RAG pipeline picks them up
+if hasattr(st, "secrets"):
+    try:
+        for key, val in st.secrets.items():
+            if isinstance(val, str):
+                os.environ[key] = val
+    except Exception:
+        pass
+
+# Auto-start FastAPI backend in-process inside Streamlit Cloud if not already running
+@st.cache_resource
+def ensure_backend_running():
+    import socket
+    import threading
+    import time
+    import uvicorn
+
+    def is_port_open():
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            return sock.connect_ex(("127.0.0.1", 8000)) == 0
+        finally:
+            sock.close()
+
+    if not is_port_open():
+        try:
+            from app.ml.train import train_models
+            from app.config import settings
+            cat_model = os.path.join(settings.MODEL_DIR, "category_classifier.joblib")
+            if not os.path.exists(cat_model):
+                train_models()
+        except Exception as e:
+            print(f"[Startup] ML train notice: {e}")
+
+        try:
+            from app.rag.ingest import ingest_kb
+            ingest_kb()
+        except Exception as e:
+            print(f"[Startup] KB ingest notice: {e}")
+
+        try:
+            from app.seed import seed_database
+            seed_database()
+        except Exception as e:
+            print(f"[Startup] Seed notice: {e}")
+
+        # Run FastAPI/Uvicorn in a daemon thread (shares memory, avoids 2x RAM on Streamlit Cloud)
+        from app.main import app as fastapi_app
+        config = uvicorn.Config(fastapi_app, host="127.0.0.1", port=8000, log_level="warning")
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+
+        # Wait up to 15 seconds for the server to start accepting connections
+        for _ in range(30):
+            if is_port_open():
+                break
+            time.sleep(0.5)
+
+    return True
+
+ensure_backend_running()
 
 API_BASE_URL = "http://127.0.0.1:8000"
 
