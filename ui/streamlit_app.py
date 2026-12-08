@@ -423,7 +423,7 @@ elif view_selection == "⚡ Submit & Auto-Triage":
                     "requester_email": requester_email
                 }
                 try:
-                    res = requests.post(f"{API_BASE_URL}/api/tickets/", json=payload, timeout=15)
+                    res = requests.post(f"{API_BASE_URL}/api/tickets/", json=payload, timeout=45)
                     if res.status_code == 200:
                         t = res.json()
                         st.success(f"Ticket #{t['id']} logged successfully!")
@@ -494,7 +494,7 @@ elif view_selection == "💬 Knowledge Assistant":
         with st.chat_message("assistant"):
             with st.spinner("Searching IT Knowledge Base & querying Google Gemini..."):
                 try:
-                    res = requests.post(f"{API_BASE_URL}/api/assistant/ask", json={"query": query}, timeout=18)
+                    res = requests.post(f"{API_BASE_URL}/api/assistant/ask", json={"query": query}, timeout=45)
                     if res.status_code == 200:
                         data = res.json()
                         answer_text = data["answer"]

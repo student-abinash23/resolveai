@@ -1,5 +1,5 @@
 import os
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from app.config import settings
 from app.rag.ingest import get_chroma_collection, load_knowledge_docs
 
@@ -9,6 +9,7 @@ class RAGPipeline:
         self.cached_docs = load_knowledge_docs()
 
     def search_kb(self, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
+        """Retrieves most relevant IT SOPs using ChromaDB or keyword fallback."""
         if self.collection is not None:
             try:
                 results = self.collection.query(
@@ -30,6 +31,7 @@ class RAGPipeline:
             except Exception as e:
                 print(f"[RAG] Chroma retrieval fallback: {e}")
 
+        # Fallback keyword ranking if vector store is initializing
         query_words = set(query.lower().split())
         scored_docs = []
         for doc in self.cached_docs:
@@ -43,6 +45,10 @@ class RAGPipeline:
         ]
 
     def generate_solution(self, query: str, context_docs: List[Dict[str, Any]]) -> str:
+        """
+        Generates context-grounded response using Google Gemini.
+        Falls back to formatted context guidance if GEMINI_API_KEY is not configured yet.
+        """
         context_text = "\n\n---\n\n".join(
             [f"Source: {d['source']} ({d['title']})\n{d['content']}" for d in context_docs]
         )
@@ -59,15 +65,20 @@ Employee Query:
 
 Resolution Steps:"""
 
-        api_key = settings.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY", "")
+        api_key = os.getenv("GEMINI_API_KEY") or settings.GEMINI_API_KEY or os.getenv("GOOGLE_API_KEY", "")
+        model_name = os.getenv("GEMINI_MODEL") or settings.GEMINI_MODEL
 
         if api_key:
-            # 1. Try modern google.genai SDK
+            # 1. Try modern google.genai SDK with bounded timeout
             try:
                 from google import genai
-                client = genai.Client(api_key=api_key)
+                from google.genai import types
+                client = genai.Client(
+                    api_key=api_key,
+                    http_options=types.HttpOptions(timeout=15000)
+                )
                 response = client.models.generate_content(
-                    model=settings.GEMINI_MODEL,
+                    model=model_name,
                     contents=prompt,
                 )
                 if response and response.text:
@@ -75,24 +86,27 @@ Resolution Steps:"""
             except Exception as e:
                 print(f"[Google GenAI] Attempt 1 notice: {e}")
 
-            # 2. Try LangChain Google GenAI fallback
+            # 2. Try LangChain Google GenAI fallback with bounded retries/timeout
             try:
                 from langchain_google_genai import ChatGoogleGenerativeAI
                 llm = ChatGoogleGenerativeAI(
-                    model=settings.GEMINI_MODEL,
+                    model=model_name,
                     google_api_key=api_key,
-                    temperature=0.2
+                    temperature=0.2,
+                    timeout=15,
+                    max_retries=1
                 )
-                res = llm.invoke(prompt)
-                return res.content.strip()
+                response = llm.invoke(prompt)
+                return response.content.strip()
             except Exception as e:
-                print(f"[LangChain Gemini] Attempt 2 notice: {e}")
+                print(f"[Gemini RAG] Error calling Google Gemini: {e}")
 
-        # Fallback formatting if API unavailable
+        # High-quality fallback synthesis if API key is not configured
         sources_str = ", ".join(set(d['source'] for d in context_docs))
         synthesis = f"**Suggested Automated Troubleshooting (Based on {sources_str}):**\n\n"
         for doc in context_docs:
             synthesis += f"**From {doc['title']}:**\n"
+            # Summarize main lines
             lines = [l for l in doc['content'].split("\n") if l.strip() and not l.startswith("Document:") and not l.startswith("Section:")]
             synthesis += "\n".join(lines[:6]) + "\n\n"
         synthesis += "\n*Note: To enable generative dynamic responses, provide your GEMINI_API_KEY in .env.*"
